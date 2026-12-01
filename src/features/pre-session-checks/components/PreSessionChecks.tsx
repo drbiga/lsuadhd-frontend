@@ -45,6 +45,9 @@ export type PreSessionChecksSteps =
 // roughly how long feedback recovery will take
 const ESTIMATED_SECONDS_PER_FEEDBACK = 2;
 
+// The laptop backup sync is switched off because of the bugs it causes
+const LAPTOP_SYNC_ENABLED = false;
+
 export type Action =
   | { type: "NEXT" }
   | { type: "SET_AUDIO_CUE"; answer: string }
@@ -69,6 +72,13 @@ export function checksReducer(
     return availableCues[nextIndex];
   }
 
+  function getStepAfterSync(): PreSessionChecksSteps {
+    if (session?.no_equipment || (session?.seqnum ?? 0) <= 2) {
+      return { type: "CONFIRMATION" };
+    }
+    return { type: "HEADPHONE_CHECK" };
+  }
+
   switch (action.type) {
     case "RESET":
       // TODO: revert back to WELCOME state
@@ -80,17 +90,15 @@ export function checksReducer(
       if (action.type === "NEXT") return { type: "SUPPORTING_APPS" };
       break;
     case "SUPPORTING_APPS":
-      // Check for (and restore) any feedback that never made it to the 
-      // cloud before moving on with the rest of the checks.
-      if (action.type === "NEXT") return { type: "SYNCING" };
+      // When the laptop sync is on, check for (and restore) any feedback that never
+      // made it to the cloud before moving on with the rest of the checks.
+      if (action.type === "NEXT") {
+        if (LAPTOP_SYNC_ENABLED) return { type: "SYNCING" };
+        return getStepAfterSync();
+      }
       break;
     case "SYNCING":
-      if (action.type === "NEXT") {
-        if (session?.no_equipment || (session?.seqnum ?? 0) <= 2) {
-          return { type: "CONFIRMATION" };
-        }
-        return { type: "HEADPHONE_CHECK" };
-      }
+      if (action.type === "NEXT") return getStepAfterSync();
       break;
     case "HEADPHONE_CHECK":
       if (action.type === "NEXT") {
