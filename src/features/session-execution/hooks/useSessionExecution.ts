@@ -25,6 +25,7 @@ export function useSessionExecution() {
     const [sessionHasStarted, setSessionHasStarted] = useState<boolean>(false);
     const [sessionProgressData, setSessionProgressData] = useState<SessionProgressData | null>(null);
     const [hasNextSession, setHasNextSession] = useState<number>(-1); // -1: loading, 0: no, 1: yes
+    const [couldNotLoadNextSession, setCouldNotLoadNextSession] = useState<boolean>(false);
     const [sessionHasEquipment, setSessionHasEquipment] = useState<boolean>(false);
     const [studentGroup, setStudentGroup] = useState<string>('');
 
@@ -79,6 +80,7 @@ export function useSessionExecution() {
                 authState.session.user.username
             );
             setRemainingSessions(sessions);
+            setCouldNotLoadNextSession(false);
 
             if (sessions.length > 0) {
                 setNextSession(sessions[0]);
@@ -91,8 +93,8 @@ export function useSessionExecution() {
             }
         } catch (error) {
             console.error("Error fetching next session:", error);
-            setHasNextSession(0);
-            saveToLocalStorage(null, [], false, null, 0);
+            // A failed call does not mean "no sessions left", so nothing is stored
+            setCouldNotLoadNextSession(true);
         }
     }, [authState.session?.user.username, saveToLocalStorage]);
 
@@ -223,6 +225,7 @@ export function useSessionExecution() {
         sessionHasStarted,
         sessionProgressData,
         hasNextSession,
+        couldNotLoadNextSession,
         sessionHasEquipment,
         studentGroup,
         startSession,

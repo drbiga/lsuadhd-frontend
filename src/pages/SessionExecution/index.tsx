@@ -21,6 +21,7 @@ export default function NextSession() {
     sessionHasStarted,
     sessionProgressData,
     hasNextSession,
+    couldNotLoadNextSession,
     sessionHasEquipment,
     studentGroup,
     startSession
@@ -38,7 +39,22 @@ export default function NextSession() {
     sidebarRef.current?.autoCollapse();
   };
 
-  if (hasNextSession === -1) {
+  if (couldNotLoadNextSession && !sessionHasStarted) {
+    return (
+      <PageContainer>
+        <Sidebar ref={sidebarRef} />
+        <PageMainContent>
+          <PageTitle>Next Session</PageTitle>
+          <p className="text-muted-foreground text-lg">
+            We could not load your next session. Please try again in a few minutes by reloading this page.
+          </p>
+        </PageMainContent>
+      </PageContainer>
+    );
+  }
+
+  // A failed call ends the loading, so a running session still shows below
+  if (hasNextSession === -1 && !couldNotLoadNextSession) {
     return (
       <PageContainer>
         <Sidebar ref={sidebarRef} />
