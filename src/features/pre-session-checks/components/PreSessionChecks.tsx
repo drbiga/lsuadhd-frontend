@@ -213,6 +213,8 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
   const [isPingingUpdate, setIsPingingUpdate] = useState(false);
   const [isPingingPersonal, setIsPingingPersonal] = useState(false);
   const [isPingingFeedback, setIsPingingFeedback] = useState(false);
+  const [sessionNumberIsAligned, setSessionNumberIsAligned] = useState(false);
+  const [isPingingSessionNumber, setIsPingingSessionNumber] = useState(false);
   const [beepChecked, setBeepChecked] = useState(false);
   const [showLocalServerFix, setShowLocalServerFix] = useState(false);
   const [showPersonalAnalyticsFix, setShowPersonalAnalyticsFix] = useState(false);
@@ -291,7 +293,59 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
     }
   }, []);
 
-  const isPinging = isPingingLocal || isPingingUpdate || isPingingPersonal || (session?.has_feedback ? isPingingFeedback : false);
+  const checkSessionNumberMatchesNextSession = useCallback(async () => {
+    // The laptop numbers the samples it collects by which session it thinks is
+    // running. If its copy of the session number is stale (for example, the app
+    // slept through the end of the previous session), every sample of the next
+    // session gets saved under wrong numbers. This check reads the laptop's
+    // number, and when it differs from the session this page is about to start,
+    // re-sends the login: the laptop then recomputes its number by asking the
+    // backend. The check only turns green once the two numbers agree.
+    if (!session) {
+      setSessionNumberIsAligned(true);
+      return;
+    }
+    setIsPingingSessionNumber(true);
+    setSessionNumberIsAligned(false);
+    try {
+      const expectedSessionNumber = session.seqnum;
+
+      let laptopSessionNumber: number | undefined;
+      try {
+        const response = await axios.get("http://localhost:8001/session");
+        laptopSessionNumber = response.data?.session_num;
+      } catch {
+        // no login on the laptop yet (status 412) - the login below sets one
+        laptopSessionNumber = undefined;
+      }
+      if (laptopSessionNumber === expectedSessionNumber) {
+        setSessionNumberIsAligned(true);
+        return;
+      }
+
+      if (!authState.session) {
+        return;
+      }
+      await axios.post("http://localhost:8001/session", authState.session);
+
+      // The laptop recomputes its number by asking the backend, which takes a
+      // couple of seconds. Poll until the numbers agree; give up after ~20 s.
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const response = await axios.get("http://localhost:8001/session");
+        if (response.data?.session_num === expectedSessionNumber) {
+          setSessionNumberIsAligned(true);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    } catch {
+      setSessionNumberIsAligned(false);
+    } finally {
+      setIsPingingSessionNumber(false);
+    }
+  }, [session, authState.session]);
+
+  const isPinging = isPingingLocal || isPingingUpdate || isPingingPersonal || isPingingSessionNumber || (session?.has_feedback ? isPingingFeedback : false);
 
   useEffect(() => {
     if (state.type !== "SYNCING") return;
@@ -365,6 +419,7 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
           pingLocalServer();
           checkLocalServerUpdated();
           pingPersonalAnalytics();
+          checkSessionNumberMatchesNextSession();
           if (session?.has_feedback) {
             pingFeedbackSystem();
           } else {
@@ -480,6 +535,24 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                         <AlertDialogDescription className="pl-6 text-xs text-red-500">
                           The local server has automatically shut itself down because it is out of date.
                           Please relaunch it so it can update itself to the latest version.
+                        </AlertDialogDescription>
+                      )}
+                    </div>
+                  )}
+                  {localServerIsWorking && (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center gap-3">
+                        <span className={cn("w-3 h-3 rounded-full", sessionNumberIsAligned ? "bg-green-600" : "bg-red-600")}></span>
+                        <AlertDialogDescription>
+                          {sessionNumberIsAligned
+                            ? `The Local Server is ready to record session ${session?.seqnum}`
+                            : "The Local Server is counting a different session"}
+                        </AlertDialogDescription>
+                      </div>
+                      {!sessionNumberIsAligned && (
+                        <AlertDialogDescription className="pl-6 text-xs text-red-500">
+                          Close the Local Server window, open the app again, wait a few
+                          seconds, then click "Click to Verify Again".
                         </AlertDialogDescription>
                       )}
                     </div>
@@ -775,7 +848,7 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                     isPinging ? "hidden" : ""
                   )}
                 >
-                  {(localServerIsWorking && localServerIsUpdated && personalAnalyticsIsWorking && (!session?.has_feedback || feedbackSystemIsWorking)) ? (
+                  {(localServerIsWorking && localServerIsUpdated && sessionNumberIsAligned && personalAnalyticsIsWorking && (!session?.has_feedback || feedbackSystemIsWorking)) ? (
                     <div className="w-2 h-2 rounded-full bg-green-600"></div>
                   ) : (
                     <div className="w-2 h-2 rounded-full bg-red-600"></div>
@@ -786,6 +859,7 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                       pingLocalServer();
                       checkLocalServerUpdated();
                       pingPersonalAnalytics();
+                      checkSessionNumberMatchesNextSession();
                       if (session?.has_feedback) {
                         pingFeedbackSystem();
                       }
@@ -805,6 +879,7 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                     isPinging ||
                     !localServerIsWorking ||
                     !localServerIsUpdated ||
+                    !sessionNumberIsAligned ||
                     !personalAnalyticsIsWorking ||
                     (session?.has_feedback && !feedbackSystemIsWorking)
                   }
