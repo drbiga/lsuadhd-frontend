@@ -213,6 +213,14 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
   const [isPingingUpdate, setIsPingingUpdate] = useState(false);
   const [isPingingPersonal, setIsPingingPersonal] = useState(false);
   const [isPingingFeedback, setIsPingingFeedback] = useState(false);
+  // Holds the exact session number the alignment check verified, or null. The
+  // green state is DERIVED by comparing it to the session this page is about
+  // to start, so a check that validated an older session can never stay green
+  // after the page learns the real next session.
+  const [alignedSessionNumber, setAlignedSessionNumber] = useState<number | null>(null);
+  const [isPingingSessionNumber, setIsPingingSessionNumber] = useState(false);
+  const [localServerBuildIsOld, setLocalServerBuildIsOld] = useState(false);
+  const [fixLineCopied, setFixLineCopied] = useState(false);
   const [beepChecked, setBeepChecked] = useState(false);
   const [showLocalServerFix, setShowLocalServerFix] = useState(false);
   const [showPersonalAnalyticsFix, setShowPersonalAnalyticsFix] = useState(false);
@@ -255,6 +263,39 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
     }
   }, []);
 
+  const checkLocalServerBuildIsLatest = useCallback(async () => {
+    // The update check above trusts the laptop's own answer, and on laptops
+    // whose GitHub access is broken that answer is a false "current". This
+    // check instead compares the laptop's build fingerprint against the
+    // backend's record of the newest release - a source every laptop reaches.
+    try {
+      const laptopResponse = await axios.get("http://localhost:8001/version", { timeout: 3000 });
+      const laptopBuild: string | undefined = laptopResponse.data?.version;
+      if (!laptopBuild || laptopBuild === "source") {
+        setLocalServerBuildIsOld(false);
+        return;
+      }
+      const latestResponse = await api.get("/app_releases/latest");
+      const latestDigest: string = latestResponse.data?.sha256_digest ?? "";
+      setLocalServerBuildIsOld(Boolean(latestDigest) && !latestDigest.startsWith(laptopBuild));
+    } catch {
+      // The app is closed or the backend did not answer: claim nothing.
+      setLocalServerBuildIsOld(false);
+    }
+  }, []);
+
+  const copyFixLine = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        "Invoke-WebRequest https://api.github.com -UseBasicParsing"
+      );
+      setFixLineCopied(true);
+      setTimeout(() => setFixLineCopied(false), 3000);
+    } catch {
+      // Clipboard unavailable: the line on screen is selectable by hand.
+    }
+  };
+
   const pingPersonalAnalytics = useCallback(async () => {
     setIsPingingPersonal(true);
     try {
@@ -291,18 +332,66 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
     }
   }, []);
 
-  const isPinging = isPingingLocal || isPingingUpdate || isPingingPersonal || (session?.has_feedback ? isPingingFeedback : false);
-
-  useEffect(() => {
-    pingLocalServer();
-    checkLocalServerUpdated();
-    pingPersonalAnalytics();
-    if (session?.has_feedback) {
-      pingFeedbackSystem();
-    } else {
-      setFeedbackSystemIsWorking(true);
+  const checkSessionNumberMatchesNextSession = useCallback(async () => {
+    // The laptop numbers the samples it collects by which session it thinks is
+    // running. If its copy of the session number is stale (for example, the app
+    // slept through the end of the previous session), every sample of the next
+    // session gets saved under wrong numbers. This check reads the laptop's
+    // number, and when it differs from the session this page is about to start,
+    // re-sends the login: the laptop then recomputes its number by asking the
+    // backend. The check only turns green once the two numbers agree.
+    setAlignedSessionNumber(null);
+    if (!session || typeof session.seqnum !== "number") {
+      // Nothing to verify against; stay red. A session cannot start from a
+      // null session object anyway.
+      return;
     }
-  }, [pingLocalServer, checkLocalServerUpdated, pingPersonalAnalytics, pingFeedbackSystem, session]);
+    setIsPingingSessionNumber(true);
+    try {
+      const expectedSessionNumber = session.seqnum;
+
+      let laptopSessionNumber: number | undefined;
+      try {
+        const response = await axios.get("http://localhost:8001/session", { timeout: 5000 });
+        laptopSessionNumber = response.data?.session_num;
+      } catch {
+        // no login on the laptop yet (status 412) - the login below sets one
+        laptopSessionNumber = undefined;
+      }
+      if (laptopSessionNumber === expectedSessionNumber) {
+        setAlignedSessionNumber(expectedSessionNumber);
+        return;
+      }
+
+      if (!authState.session) {
+        return;
+      }
+      await axios.post("http://localhost:8001/session", authState.session, { timeout: 10000 });
+
+      // The laptop recomputes its number by asking the backend, which takes a
+      // couple of seconds. Poll until the numbers agree; give up after ~20 s.
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if (attempt > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+        const response = await axios.get("http://localhost:8001/session", { timeout: 5000 });
+        if (response.data?.session_num === expectedSessionNumber) {
+          setAlignedSessionNumber(expectedSessionNumber);
+          return;
+        }
+      }
+    } catch {
+      setAlignedSessionNumber(null);
+    } finally {
+      setIsPingingSessionNumber(false);
+    }
+  }, [session, authState.session]);
+
+  // Green only while the verified number IS the session this page will start.
+  const sessionNumberIsAligned =
+    alignedSessionNumber !== null && alignedSessionNumber === session?.seqnum;
+
+  const isPinging = isPingingLocal || isPingingUpdate || isPingingPersonal || isPingingSessionNumber || (session?.has_feedback ? isPingingFeedback : false);
 
   useEffect(() => {
     if (state.type !== "SYNCING") return;
@@ -370,6 +459,20 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
 
           // Wake the OCR container (pre-ping) so its warm for the session
           api.get("/session_execution/warm-ocr").catch(() => {});
+
+          // Check the laptop apps only now, never on page load: /ensure_updated shuts
+          // down an out-of-date laptop app, even in the middle of a running session
+          pingLocalServer();
+          checkLocalServerUpdated();
+          checkLocalServerBuildIsLatest();
+          pingPersonalAnalytics();
+          checkSessionNumberMatchesNextSession();
+          if (session?.has_feedback) {
+            pingFeedbackSystem();
+          } else {
+            setFeedbackSystemIsWorking(true);
+          }
+
           dispatch({ type: "RESET" });
           setDialogIsOpen(true);
         }}
@@ -470,15 +573,72 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                   {localServerIsWorking && (
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center gap-3">
-                        <span className={cn("w-3 h-3 rounded-full", localServerIsUpdated ? "bg-green-600" : "bg-red-600")}></span>
+                        <span className={cn(
+                          "w-3 h-3 rounded-full",
+                          !localServerIsUpdated ? "bg-red-600" : localServerBuildIsOld ? "bg-yellow-500" : "bg-green-600"
+                        )}></span>
                         <AlertDialogDescription>
-                          The Local Server appears to be {localServerIsUpdated ? "up to date" : "out of date"}
+                          {!localServerIsUpdated
+                            ? "The Local Server appears to be out of date"
+                            : localServerBuildIsOld
+                              ? "The Local Server is running an old version"
+                              : "The Local Server appears to be up to date"}
                         </AlertDialogDescription>
                       </div>
                       {!localServerIsUpdated && (
                         <AlertDialogDescription className="pl-6 text-xs text-red-500">
                           The local server has automatically shut itself down because it is out of date.
                           Please relaunch it so it can update itself to the latest version.
+                        </AlertDialogDescription>
+                      )}
+                      {localServerIsUpdated && localServerBuildIsOld && (
+                        <div className="ml-6 flex flex-col gap-2 rounded-md border border-yellow-600 bg-yellow-950/40 p-3">
+                          <AlertDialogDescription className="text-sm font-semibold text-yellow-400">
+                            Your feedback collection app (local server) needs a one-time
+                            fix. You can still run this session; please do the fix right
+                            after it (or now).
+                          </AlertDialogDescription>
+                          <AlertDialogDescription className="text-xs">
+                            1. If you use a VPN (Cloudflare WARP or similar), turn it off.
+                          </AlertDialogDescription>
+                          <AlertDialogDescription className="text-xs">
+                            2. Open Windows PowerShell (open the start menu by pressing the
+                            windows key on your computer, then type "PowerShell") and paste
+                            this line, then press Enter:
+                          </AlertDialogDescription>
+                          <div className="flex items-center gap-2">
+                            <code className="rounded bg-black/50 px-2 py-1 text-xs text-yellow-200 select-all">
+                              Invoke-WebRequest https://api.github.com -UseBasicParsing
+                            </code>
+                            <Button variant="outline" size="sm" onClick={copyFixLine}>
+                              {fixLineCopied ? "Copied!" : "Copy"}
+                            </Button>
+                          </div>
+                          <AlertDialogDescription className="text-xs">
+                            3. Close the app window and open the app again. Wait 30 seconds
+                            — if it closes itself, open it once more. Then click "Click to
+                            Verify Again" here.
+                          </AlertDialogDescription>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {localServerIsWorking && (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center gap-3">
+                        <span className={cn("w-3 h-3 rounded-full", sessionNumberIsAligned ? "bg-green-600" : "bg-red-600")}></span>
+                        <AlertDialogDescription>
+                          {sessionNumberIsAligned
+                            ? `The Local Server is ready to record session ${session?.seqnum}`
+                            : isPingingSessionNumber
+                              ? "Aligning the session number with the Local Server..."
+                              : "The Local Server is counting a different session"}
+                        </AlertDialogDescription>
+                      </div>
+                      {!sessionNumberIsAligned && !isPingingSessionNumber && (
+                        <AlertDialogDescription className="pl-6 text-xs text-red-500">
+                          Close the Local Server window, open the app again, wait a few
+                          seconds, then click "Click to Verify Again".
                         </AlertDialogDescription>
                       )}
                     </div>
@@ -774,7 +934,7 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                     isPinging ? "hidden" : ""
                   )}
                 >
-                  {(localServerIsWorking && localServerIsUpdated && personalAnalyticsIsWorking && (!session?.has_feedback || feedbackSystemIsWorking)) ? (
+                  {(localServerIsWorking && localServerIsUpdated && sessionNumberIsAligned && personalAnalyticsIsWorking && (!session?.has_feedback || feedbackSystemIsWorking)) ? (
                     <div className="w-2 h-2 rounded-full bg-green-600"></div>
                   ) : (
                     <div className="w-2 h-2 rounded-full bg-red-600"></div>
@@ -784,7 +944,9 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                     onClick={() => {
                       pingLocalServer();
                       checkLocalServerUpdated();
+                      checkLocalServerBuildIsLatest();
                       pingPersonalAnalytics();
+                      checkSessionNumberMatchesNextSession();
                       if (session?.has_feedback) {
                         pingFeedbackSystem();
                       }
@@ -801,8 +963,10 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                 <Button
                   variant={"outline"}
                   disabled={
+                    isPinging ||
                     !localServerIsWorking ||
                     !localServerIsUpdated ||
+                    !sessionNumberIsAligned ||
                     !personalAnalyticsIsWorking ||
                     (session?.has_feedback && !feedbackSystemIsWorking)
                   }
