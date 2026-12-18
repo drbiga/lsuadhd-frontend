@@ -294,17 +294,6 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
   const isPinging = isPingingLocal || isPingingUpdate || isPingingPersonal || (session?.has_feedback ? isPingingFeedback : false);
 
   useEffect(() => {
-    pingLocalServer();
-    checkLocalServerUpdated();
-    pingPersonalAnalytics();
-    if (session?.has_feedback) {
-      pingFeedbackSystem();
-    } else {
-      setFeedbackSystemIsWorking(true);
-    }
-  }, [pingLocalServer, checkLocalServerUpdated, pingPersonalAnalytics, pingFeedbackSystem, session]);
-
-  useEffect(() => {
     if (state.type !== "SYNCING") return;
     let active = true;
     (async () => {
@@ -370,6 +359,18 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
 
           // Wake the OCR container (pre-ping) so its warm for the session
           api.get("/session_execution/warm-ocr").catch(() => {});
+
+          // Check the laptop apps only now, never on page load: /ensure_updated shuts
+          // down an out-of-date laptop app, even in the middle of a running session
+          pingLocalServer();
+          checkLocalServerUpdated();
+          pingPersonalAnalytics();
+          if (session?.has_feedback) {
+            pingFeedbackSystem();
+          } else {
+            setFeedbackSystemIsWorking(true);
+          }
+
           dispatch({ type: "RESET" });
           setDialogIsOpen(true);
         }}
@@ -801,6 +802,7 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                 <Button
                   variant={"outline"}
                   disabled={
+                    isPinging ||
                     !localServerIsWorking ||
                     !localServerIsUpdated ||
                     !personalAnalyticsIsWorking ||
