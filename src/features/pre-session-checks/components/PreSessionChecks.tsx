@@ -213,7 +213,11 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
   const [isPingingUpdate, setIsPingingUpdate] = useState(false);
   const [isPingingPersonal, setIsPingingPersonal] = useState(false);
   const [isPingingFeedback, setIsPingingFeedback] = useState(false);
-  const [sessionNumberIsAligned, setSessionNumberIsAligned] = useState(false);
+  // Holds the exact session number the alignment check verified, or null. The
+  // green state is DERIVED by comparing it to the session this page is about
+  // to start, so a check that validated an older session can never stay green
+  // after the page learns the real next session.
+  const [alignedSessionNumber, setAlignedSessionNumber] = useState<number | null>(null);
   const [isPingingSessionNumber, setIsPingingSessionNumber] = useState(false);
   const [beepChecked, setBeepChecked] = useState(false);
   const [showLocalServerFix, setShowLocalServerFix] = useState(false);
@@ -301,49 +305,56 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
     // number, and when it differs from the session this page is about to start,
     // re-sends the login: the laptop then recomputes its number by asking the
     // backend. The check only turns green once the two numbers agree.
-    if (!session) {
-      setSessionNumberIsAligned(true);
+    setAlignedSessionNumber(null);
+    if (!session || typeof session.seqnum !== "number") {
+      // Nothing to verify against; stay red. A session cannot start from a
+      // null session object anyway.
       return;
     }
     setIsPingingSessionNumber(true);
-    setSessionNumberIsAligned(false);
     try {
       const expectedSessionNumber = session.seqnum;
 
       let laptopSessionNumber: number | undefined;
       try {
-        const response = await axios.get("http://localhost:8001/session");
+        const response = await axios.get("http://localhost:8001/session", { timeout: 5000 });
         laptopSessionNumber = response.data?.session_num;
       } catch {
         // no login on the laptop yet (status 412) - the login below sets one
         laptopSessionNumber = undefined;
       }
       if (laptopSessionNumber === expectedSessionNumber) {
-        setSessionNumberIsAligned(true);
+        setAlignedSessionNumber(expectedSessionNumber);
         return;
       }
 
       if (!authState.session) {
         return;
       }
-      await axios.post("http://localhost:8001/session", authState.session);
+      await axios.post("http://localhost:8001/session", authState.session, { timeout: 10000 });
 
       // The laptop recomputes its number by asking the backend, which takes a
       // couple of seconds. Poll until the numbers agree; give up after ~20 s.
       for (let attempt = 0; attempt < 10; attempt++) {
-        const response = await axios.get("http://localhost:8001/session");
+        if (attempt > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+        const response = await axios.get("http://localhost:8001/session", { timeout: 5000 });
         if (response.data?.session_num === expectedSessionNumber) {
-          setSessionNumberIsAligned(true);
+          setAlignedSessionNumber(expectedSessionNumber);
           return;
         }
-        await new Promise((resolve) => setTimeout(resolve, 2000));
       }
     } catch {
-      setSessionNumberIsAligned(false);
+      setAlignedSessionNumber(null);
     } finally {
       setIsPingingSessionNumber(false);
     }
   }, [session, authState.session]);
+
+  // Green only while the verified number IS the session this page will start.
+  const sessionNumberIsAligned =
+    alignedSessionNumber !== null && alignedSessionNumber === session?.seqnum;
 
   const isPinging = isPingingLocal || isPingingUpdate || isPingingPersonal || isPingingSessionNumber || (session?.has_feedback ? isPingingFeedback : false);
 
@@ -546,10 +557,12 @@ export function PreSessionChecks({ completedCallback, session, studentGroupEnvir
                         <AlertDialogDescription>
                           {sessionNumberIsAligned
                             ? `The Local Server is ready to record session ${session?.seqnum}`
-                            : "The Local Server is counting a different session"}
+                            : isPingingSessionNumber
+                              ? "Aligning the session number with the Local Server..."
+                              : "The Local Server is counting a different session"}
                         </AlertDialogDescription>
                       </div>
-                      {!sessionNumberIsAligned && (
+                      {!sessionNumberIsAligned && !isPingingSessionNumber && (
                         <AlertDialogDescription className="pl-6 text-xs text-red-500">
                           Close the Local Server window, open the app again, wait a few
                           seconds, then click "Click to Verify Again".

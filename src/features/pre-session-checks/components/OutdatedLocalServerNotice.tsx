@@ -41,6 +41,7 @@ export function OutdatedLocalServerNotice() {
     try {
       await navigator.clipboard.writeText(POWERSHELL_FIX_LINE);
       setCopied(true);
+      setTimeout(() => setCopied(false), 3000);
     } catch {
       // Clipboard not available: the student can still select the line by hand.
     }
