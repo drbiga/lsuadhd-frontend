@@ -12,7 +12,6 @@ import Sidebar, { SidebarHandle } from "@/components/layout/Sidebar";
 import { LoadingScreen } from "@/components/common/LoadingScreen";
 import { useSessionExecution } from "@/features/session-execution/hooks/useSessionExecution";
 import { usePreSessionChecks } from "@/features/pre-session-checks/hooks/usePreSessionChecks";
-import { OutdatedLocalServerNotice } from "@/features/pre-session-checks/components/OutdatedLocalServerNotice";
 import { Stage } from "@/features/session-execution/services/sessionExecutionService";
 
 export default function NextSession() {
@@ -73,7 +72,6 @@ export default function NextSession() {
       <div className="w-full h-full">
         {!completedPreSessionChecks && hasNextSession !== 0 && !sessionHasStarted && (
           <div className="h-full flex flex-col justify-center items-center">
-            <OutdatedLocalServerNotice />
             <div className="text-center">
               <h2 className="text-4xl font-bold mb-3 text-foreground">Welcome Back</h2>
               <p className="text-base text-muted-foreground">
