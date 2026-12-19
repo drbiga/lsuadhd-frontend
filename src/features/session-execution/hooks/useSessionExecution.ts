@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
 import { useAuth } from "@/hooks/auth";
-import sessionExecutionService, { Session, SessionProgressData, Stage } from "@/features/session-execution/services/sessionExecutionService";
+import sessionExecutionService, { ProgressFeedStatus, Session, SessionProgressData, Stage } from "@/features/session-execution/services/sessionExecutionService";
 import { toast } from "react-toastify";
 import { getLocalStorage, setLocalStorage, removeLocalStorage, Item } from "@/lib/localstorage";
 
@@ -27,6 +27,7 @@ export function useSessionExecution() {
     const [hasNextSession, setHasNextSession] = useState<number>(-1); // -1: loading, 0: no, 1: yes
     const [couldNotLoadNextSession, setCouldNotLoadNextSession] = useState<boolean>(false);
     const [sessionHasEquipment, setSessionHasEquipment] = useState<boolean>(false);
+    const [progressFeedStatus, setProgressFeedStatus] = useState<ProgressFeedStatus>("live");
     const [studentGroup, setStudentGroup] = useState<string>('');
 
     const { authState } = useAuth();
@@ -161,6 +162,7 @@ export function useSessionExecution() {
     }, [authState.session?.user.username, sessionProgressData]);
 
     useEffect(() => {
+        sessionExecutionService.onProgressFeedStatus(setProgressFeedStatus);
         fetchNextSession();
 
         return () => sessionExecutionService.cleanup();
@@ -224,6 +226,7 @@ export function useSessionExecution() {
         remainingSessions,
         sessionHasStarted,
         sessionProgressData,
+        progressFeedStatus,
         hasNextSession,
         couldNotLoadNextSession,
         sessionHasEquipment,
