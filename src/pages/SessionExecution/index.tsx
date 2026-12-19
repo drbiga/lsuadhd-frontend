@@ -20,6 +20,7 @@ export default function NextSession() {
     nextSession,
     sessionHasStarted,
     sessionProgressData,
+    progressFeedStatus,
     hasNextSession,
     couldNotLoadNextSession,
     sessionHasEquipment,
@@ -107,6 +108,7 @@ export default function NextSession() {
               <SessionInfoDisplay
                 session={nextSession}
                 sessionProgressData={sessionProgressData}
+                progressFeedStatus={progressFeedStatus}
               />
               
               {sessionProgressData.stage === Stage.READCOMP && nextSession?.readcomp_link && (
